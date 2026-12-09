@@ -115,7 +115,7 @@ b.src=a;document.head.appendChild(b)}}}}}else b='window.eaglercraftXOpts.contain
 
 	// While locked, report mouse movement as the change in pointer position
 	window.addEventListener("mousemove", function(e) {
-		if(locked === null) return;
+		if(locked === null || !e.isTrusted) return;
 		var dx = lastX === null ? 0 : e.clientX - lastX;
 		var dy = lastY === null ? 0 : e.clientY - lastY;
 		lastX = e.clientX;
@@ -126,6 +126,27 @@ b.src=a;document.head.appendChild(b)}}}}}else b='window.eaglercraftXOpts.contain
 
 	// Forget the last position when the pointer leaves the page, so the view does not jump
 	document.addEventListener("mouseout", function(e) { if(!e.relatedTarget) lastX = lastY = null; }, true);
+
+	// Edge turning: keep turning while the pointer rests near the left or right side
+	var edgeZone = 40; // width of each side zone, in pixels
+	var edgeSpeed = 800; // turning speed, in mouse pixels per second
+	var lastFrame = 0;
+
+	function edgeTurn(now) {
+		var seconds = Math.min((now - lastFrame) / 1000, 0.05);
+		lastFrame = now;
+		if(locked !== null && lastX !== null) {
+			var direction = lastX <= edgeZone ? -1 : (lastX >= window.innerWidth - edgeZone ? 1 : 0);
+			if(direction !== 0) {
+				var move = new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: lastX, clientY: lastY });
+				Object.defineProperty(move, "movementX", { value: direction * edgeSpeed * seconds });
+				Object.defineProperty(move, "movementY", { value: 0 });
+				locked.dispatchEvent(move);
+			}
+		}
+		window.requestAnimationFrame(edgeTurn);
+	}
+	window.requestAnimationFrame(edgeTurn);
 
 	// Real pointer lock is released when you switch away, so do the same
 	window.addEventListener("blur", function() { document.exitPointerLock(); });
