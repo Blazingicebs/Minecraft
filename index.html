@@ -1,21 +1,21 @@
 <!DOCTYPE html>
 <html style="width:100%;height:100%;background-color:black;">
-<head><script>/*wasm-imports-shim*/
+<head><script>/*wasm-imports-shim v2*/
 (function () {
   if (typeof WebAssembly === "undefined" || !WebAssembly.Module) return;
   var Orig = WebAssembly.Module;
   var nativeImports = Orig.imports;
   var nativeExports = Orig.exports;
-  var bytesOf = new WeakMap();
+  var info = new WeakMap();
 
   function toBytes(b) {
     if (b instanceof ArrayBuffer) return new Uint8Array(b);
     if (ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
     return null;
   }
-  function remember(m, b) {
+  function remember(m, b, opts) {
     var u = toBytes(b);
-    if (u && m && typeof m === "object") bytesOf.set(m, u);
+    if (u && m && typeof m === "object") info.set(m, { bytes: u, opts: opts || null });
     return m;
   }
 
@@ -64,11 +64,13 @@
     return false;
   };
 
-  var IMPORT_KINDS = ["function", "table", "memory", "global", "tag"];
+  var KINDS = ["function", "table", "memory", "global", "tag"];
 
-  function parseImports(u) {
+  function parseImports(u, opts) {
     var r = new Reader(u), out = [];
     if (!r.section(2)) return out;
+    var hideJsString = !!(opts && opts.builtins && opts.builtins.indexOf("js-string") >= 0);
+    var constants = opts && typeof opts.importedStringConstants === "string" ? opts.importedStringConstants : null;
     var n = r.leb();
     for (var i = 0; i < n; i++) {
       var mod = r.name();
@@ -80,7 +82,9 @@
       else if (k === 3) { r.valtype(); r.p++; }
       else if (k === 4) { r.p++; r.leb(); }
       else throw new Error("unknown import kind " + k);
-      out.push({ module: mod, name: nm, kind: IMPORT_KINDS[k] });
+      if (hideJsString && mod === "wasm:js-string") continue;
+      if (constants !== null && mod === constants) continue;
+      out.push({ module: mod, name: nm, kind: KINDS[k] });
     }
     return out;
   }
@@ -93,7 +97,7 @@
       var nm = r.name();
       var k = u[r.p++];
       r.leb();
-      out.push({ name: nm, kind: IMPORT_KINDS[k] });
+      out.push({ name: nm, kind: KINDS[k] });
     }
     return out;
   }
@@ -102,53 +106,55 @@
     try {
       return nativeImports.call(Orig, m);
     } catch (e) {
-      var u = bytesOf.get(m);
-      if (!u) throw e;
-      return parseImports(u);
+      var rec = info.get(m);
+      if (!rec) throw e;
+      return parseImports(rec.bytes, rec.opts);
     }
   }
   function exports_(m) {
     try {
       return nativeExports.call(Orig, m);
     } catch (e) {
-      var u = bytesOf.get(m);
-      if (!u) throw e;
-      return parseExports(u);
+      var rec = info.get(m);
+      if (!rec) throw e;
+      return parseExports(rec.bytes);
     }
   }
 
   var origCompile = WebAssembly.compile;
-  WebAssembly.compile = function (b) {
-    return origCompile.apply(this, arguments).then(function (m) { return remember(m, b); });
+  WebAssembly.compile = function (b, opts) {
+    return origCompile.apply(this, arguments).then(function (m) { return remember(m, b, opts); });
   };
   var origInstantiate = WebAssembly.instantiate;
-  WebAssembly.instantiate = function (b) {
+  WebAssembly.instantiate = function (b, imp, opts) {
     return origInstantiate.apply(this, arguments).then(function (r) {
-      if (r && r.module) remember(r.module, b);
+      if (r && r.module) remember(r.module, b, opts);
       return r;
     });
   };
   if (WebAssembly.compileStreaming) {
-    WebAssembly.compileStreaming = function (src) {
+    WebAssembly.compileStreaming = function (src, opts) {
       return Promise.resolve(src)
         .then(function (resp) { return resp.arrayBuffer(); })
-        .then(function (buf) { return WebAssembly.compile(buf); });
+        .then(function (buf) { return opts === undefined ? WebAssembly.compile(buf) : WebAssembly.compile(buf, opts); });
     };
   }
   if (WebAssembly.instantiateStreaming) {
-    WebAssembly.instantiateStreaming = function (src, imp) {
+    WebAssembly.instantiateStreaming = function (src, imp, opts) {
       return Promise.resolve(src)
         .then(function (resp) { return resp.arrayBuffer(); })
-        .then(function (buf) { return WebAssembly.instantiate(buf, imp); });
+        .then(function (buf) {
+          return opts === undefined ? WebAssembly.instantiate(buf, imp) : WebAssembly.instantiate(buf, imp, opts);
+        });
     };
   }
 
   WebAssembly.Module = new Proxy(Orig, {
-    construct: function (target, args, newTarget) {
-      var m = Reflect.construct(target, args, newTarget === undefined ? target : target);
-      return remember(m, args[0]);
+    construct: function (target, args) {
+      var m = Reflect.construct(target, args, target);
+      return remember(m, args[0], args[1]);
     },
-    get: function (target, prop, recv) {
+    get: function (target, prop) {
       if (prop === "imports") return imports;
       if (prop === "exports") return exports_;
       return Reflect.get(target, prop, target);
