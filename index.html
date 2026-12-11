@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html style="width:100%;height:100%;background-color:black;">
-<head><script>/*wasm-imports-shim v2*/
-(function () {
+<head><script>/*wasm-imports-shim v3*/
+(function installShim() {
   if (typeof WebAssembly === "undefined" || !WebAssembly.Module) return;
   var Orig = WebAssembly.Module;
   var nativeImports = Orig.imports;
@@ -160,6 +160,36 @@
       return Reflect.get(target, prop, target);
     }
   });
+
+  // Make background workers (blob or same-origin classic workers) run this shim first.
+  if (typeof Worker !== "undefined" && typeof Blob !== "undefined" && typeof URL !== "undefined" &&
+      URL.createObjectURL && !self.__wasmShimWorker) {
+    self.__wasmShimWorker = true;
+    var OrigWorker = Worker;
+    var origRevoke = URL.revokeObjectURL.bind(URL);
+    var kept = {};
+    URL.revokeObjectURL = function (u) {
+      if (kept[u]) return;
+      return origRevoke(u);
+    };
+    var bootSrc = "(" + installShim.toString() + ")();\n";
+    self.Worker = new Proxy(OrigWorker, {
+      construct: function (target, args) {
+        try {
+          var opts = args[1];
+          if (!(opts && opts.type === "module")) {
+            var abs = new URL(String(args[0]), self.location.href).href;
+            kept[abs] = true;
+            var wrapped = URL.createObjectURL(
+              new Blob([bootSrc + "importScripts(" + JSON.stringify(abs) + ");"], { type: "text/javascript" })
+            );
+            return Reflect.construct(target, [wrapped, opts], target);
+          }
+        } catch (e) {}
+        return Reflect.construct(target, args, target);
+      }
+    });
+  }
 })();
 </script><script>(function(){const p=IDBFactory.prototype;if(p.__joeyForestScope)return;for(const name of ['open','deleteDatabase']){const f=p[name];p[name]=function(database,...args){return f.call(this,'joey-forest-v1/'+database,...args);};}p.__joeyForestScope=true;})();</script>
 
