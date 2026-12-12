@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html style="width:100%;height:100%;background-color:black;">
-<head><script>/*wasm-imports-shim v3*/
+<head><script>/*wasm-imports-shim v4*/
 (function installShim() {
   if (typeof WebAssembly === "undefined" || !WebAssembly.Module) return;
   var Orig = WebAssembly.Module;
@@ -63,6 +63,21 @@
     }
     return false;
   };
+
+  // Inside a worker: a Module that arrives by postMessage has lost its bytes.
+  // The main thread attaches them (see postMessage patch below); record them here.
+  if (typeof window === "undefined" && typeof self !== "undefined" && typeof self.addEventListener === "function") {
+    self.addEventListener("message", function (ev) {
+      try {
+        var boot = ev.data && ev.data.eaglerWasmBoot;
+        var side = boot && boot.__shimBytes;
+        if (!side) return;
+        for (var key in side) {
+          if (boot[key] && typeof boot[key] === "object") remember(boot[key], side[key].bytes, side[key].opts);
+        }
+      } catch (e) {}
+    });
+  }
 
   var KINDS = ["function", "table", "memory", "global", "tag"];
 
@@ -173,8 +188,39 @@
       return origRevoke(u);
     };
     var bootSrc = "(" + installShim.toString() + ")();\n";
+    var origPost = OrigWorker.prototype.postMessage;
+    OrigWorker.prototype.postMessage = function (data, transfer) {
+      try {
+        var boot = data && typeof data === "object" ? data.eaglerWasmBoot : null;
+        if (boot && typeof boot === "object") {
+          var side = null;
+          for (var key in boot) {
+            var rec = boot[key] && typeof boot[key] === "object" ? info.get(boot[key]) : null;
+            var broken = false;
+            if (rec) { try { nativeImports.call(Orig, boot[key]); } catch (e1) { broken = true; } }
+            if (rec && broken) {
+              var u = rec.bytes;
+              (side = side || {})[key] = {
+                bytes: u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength),
+                opts: rec.opts
+              };
+            }
+          }
+          if (side) {
+            var boot2 = {};
+            for (var k2 in boot) boot2[k2] = boot[k2];
+            boot2.__shimBytes = side;
+            var data2 = {};
+            for (var k3 in data) data2[k3] = data[k3];
+            data2.eaglerWasmBoot = boot2;
+            data = data2;
+          }
+        }
+      } catch (e) {}
+      return arguments.length > 1 ? origPost.call(this, data, transfer) : origPost.call(this, data);
+    };
     self.Worker = new Proxy(OrigWorker, {
-      construct: function (target, args) {
+      construct: function (target, args, newTarget) {
         try {
           var opts = args[1];
           if (!(opts && opts.type === "module")) {
@@ -183,10 +229,10 @@
             var wrapped = URL.createObjectURL(
               new Blob([bootSrc + "importScripts(" + JSON.stringify(abs) + ");"], { type: "text/javascript" })
             );
-            return Reflect.construct(target, [wrapped, opts], target);
+            return Reflect.construct(target, [wrapped, opts], newTarget);
           }
         } catch (e) {}
-        return Reflect.construct(target, args, target);
+        return Reflect.construct(target, args, newTarget);
       }
     });
   }
